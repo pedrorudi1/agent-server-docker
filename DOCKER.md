@@ -20,12 +20,17 @@ Alpine do Coolify não é problema, cada container tem o próprio userland.
 
 O acesso é protegido por **senha** em duas camadas:
 
-1. **Gate de senha dentro do container (`authproxy`)**: quem abrir a URL recebe um prompt
-   HTTP Basic Auth (usuário pode ser qualquer um, ex.: `admin`; só a senha importa). A
-   senha vem da variável de ambiente **`ADMIN_PASSWORD`**, definida somente no Coolify
-   (nunca no repositório). Sem `ADMIN_PASSWORD` o container **recusa iniciar** (fail
-   closed). O gate escuta em `:3773` e repassa HTTP e WebSocket para o T3 Code em
-   `127.0.0.1:3774`.
+1. **Gate de senha dentro do container (`authproxy`)**: quem abrir a URL é levado para uma
+   página de login simples (`/_gate/login`) e digita a senha da variável de ambiente
+   **`ADMIN_PASSWORD`**, definida somente no Coolify (nunca no repositório). Com a senha
+   certa, o gate cria um cookie `HttpOnly` (validade de 30 dias, `SameSite=Lax` e `Secure`
+   quando o acesso é HTTPS) assinado com HMAC derivado da senha — o SPA, as chamadas de
+   API e o WebSocket do T3 Code autenticam pelo próprio cookie, sem novo prompt. Sem
+   `ADMIN_PASSWORD` o container **recusa iniciar** (fail closed). O gate escuta em `:3773`
+   e repassa HTTP e WebSocket para o T3 Code em `127.0.0.1:3774`.
+   Para scripts/`curl`, o HTTP Basic Auth com a mesma senha (usuário livre) continua
+   aceito; respostas 401 não enviam `WWW-Authenticate`, então o navegador não abre prompt
+   de Basic Auth a cada requisição.
 2. **Pareamento do T3 Code**: mesmo depois da senha, o navegador ainda precisa do link de
    pareamento de uso único (`t3-pair-link`) para ganhar sessão. Ter a URL não dá acesso a
    nada.
@@ -37,22 +42,27 @@ com `${BASIC_AUTH_USERS}` fazia o Traefik falhar (`error parsing BasicUser: ${..
 derrubava o router — resultado: **503** na página do Coolify. O gate interno funciona com
 qualquer proxy e não depende de labels.
 
+Basic Auth puro também não basta para apps com WebSocket: o navegador não reenvia o
+cabeçalho `Authorization` no handshake do `/ws`, o que gerava 401 e um novo prompt de senha
+a cada reconexão. Com o login por cookie isso não acontece.
+
 Para trocar a senha: altere `ADMIN_PASSWORD` no Coolify e faça redeploy. Para revogar
 todos os pareamentos: `t3 auth pairing list` / `t3 auth pairing revoke` no terminal do
 container.
 
-> **Apps nativos (iOS/Android):** eles não enviam HTTP Basic Auth, então o acesso pelo app
-> nativo fica bloqueado. Use o navegador do celular (funciona bem, inclusive WebSocket).
-> Se precisar do app nativo, veja a seção de segurança abaixo.
+> **Apps nativos (iOS/Android):** eles falam direto com a API do T3 e não passam pela
+> página de login/cookie, então ficam bloqueados pelo gate. Use o navegador do celular
+> (funciona bem, inclusive WebSocket).
 
 ## O que a imagem faz
 
 - `t3 serve` em `127.0.0.1:3774` como usuário não-root `t3` (uid/gid 1000), com `tini` como
   PID 1. O T3 Code não fica exposto diretamente: só o gate em `:3773` escuta em todas as
   interfaces.
-- `authproxy`: binário estático em Go (stdlib, ~40 linhas de lógica) que exige Basic Auth
-  com `ADMIN_PASSWORD` (comparação em tempo constante) e faz proxy reverso de tudo,
-  incluindo upgrade de WebSocket, para o T3.
+- `authproxy`: binário estático em Go (stdlib) que serve a página de login, valida
+  `ADMIN_PASSWORD` em tempo constante e mantém o cookie de sessão; também aceita Basic
+  Auth (para `curl`) e faz proxy reverso de tudo, incluindo upgrade de WebSocket, para o
+  T3. Rotas internas: `/_gate/login` e `/_gate/logout`.
 - `bin/start`: sobe `t3 serve` e `authproxy` juntos; se qualquer um cair, o container para
   e o Docker/Coolify reinicia.
 - Volume `/data` (é o `HOME` do usuário): banco SQLite do T3 Code, logins dos agentes,
@@ -94,7 +104,8 @@ Coolify, com portas 80/443 abertas no proxy.
 
    Ele imprime `Pair URL: https://t3.seudominio.com/pair#token=...` (TTL padrão 15 min,
    ajustável com `T3_PAIR_TTL=30m`). Abra o link **uma vez** no navegador do computador ou
-   celular, informe a senha (`ADMIN_PASSWORD`) no prompt e o dispositivo fica autorizado.
+   celular, entre com a senha (`ADMIN_PASSWORD`) na página de login e o dispositivo fica
+   autorizado.
    Tokens podem ser revogados/listados com `t3 auth pairing list` /
    `t3 auth pairing revoke`.
 6. **Login do Claude**: entre na interface, abra **Settings → Providers → Claude Code** e
@@ -111,7 +122,7 @@ Coolify, com portas 80/443 abertas no proxy.
 
 | Variável | Padrão | Descrição |
 |---|---|---|
-| `ADMIN_PASSWORD` | — | **Obrigatória.** Senha do gate HTTP Basic Auth (usuário livre). Defina no Coolify; sem ela o container não inicia. |
+| `ADMIN_PASSWORD` | — | **Obrigatória.** Senha da página de login do gate (cookie de 30 dias; Basic Auth também aceito para scripts). Defina no Coolify; sem ela o container não inicia. |
 | `PUBLIC_PORT` | `3773` | Porta pública do gate (é a porta que o proxy do Coolify deve usar) |
 | `T3CODE_PORT` | `3774` | Porta interna do T3 Code (loopback; não mude sem motivo) |
 | `T3CODE_HOST` | `127.0.0.1` | Interface de bind do T3 Code (loopback por padrão) |
@@ -129,12 +140,16 @@ Coolify, com portas 80/443 abertas no proxy.
   se existir a opção; (3) logs do container: o healthcheck deve responder `200` em
   `127.0.0.1:3774`; (4) **Servers → Proxy → Logs** — erros de `BasicUser`/middleware
   indicam que sobrou algum label de auth no compose/deployable compose, remova.
-- **O navegador não pede senha / 401 em loop**: confirme `ADMIN_PASSWORD` definida em
-  **Environment Variables** do serviço (não só no `.env` local) e faça redeploy. Se o
-  container não iniciar, o log mostra `[entrypoint] ADMIN_PASSWORD nao definido`.
+- **O navegador pede senha toda hora**: isso era o Basic Auth (o WebSocket não reenvia o
+  header `Authorization`). A versão atual usa login em `/_gate/login` + cookie de 30
+  dias; se ainda acontecer, o deploy não puxou a imagem nova — faça **Force rebuild**.
+  Se o login não "grudar", verifique se o navegador aceita cookies para o domínio.
+- **Container não inicia / log `[entrypoint] ADMIN_PASSWORD nao definido`**: defina
+  `ADMIN_PASSWORD` em **Environment Variables** do serviço e faça redeploy.
 - **WebSocket não conecta (tela presa em carregando)**: o proxy precisa repassar upgrade
   (Traefik/Caddy padrão do Coolify fazem isso). O gate interno repassa `Upgrade` sem
-  alterar cabeçalhos; teste com `curl -u admin:senha -i -H 'Upgrade: websocket' ...`.
+  alterar cabeçalhos; no navegador o `/ws` usa o cookie de login, e em `curl` use
+  `-b t3_gate=...` ou `-u admin:senha`.
 
 ## Atualizar a versão do T3 Code
 
@@ -153,13 +168,13 @@ etc.), projetos e ferramentas. Faça backup do conteúdo do volume `t3-data` (ou
 - O acesso tem senha (gate no container) + pareamento por token de uso único do T3. Não é
   possível usar só a URL para entrar.
 - `ADMIN_PASSWORD` fica apenas nas variáveis do Coolify (armazenadas no banco dele), nunca
-  no repositório público. Use uma senha longa (o Basic Auth é enviado dentro do HTTPS do
-  proxy; o tráfego do proxy até o container é interno).
-- Para impedir o acesso a partir do celular sem Basic Auth: não há opção nativa; o gate
-  exige o header em todas as rotas. Apps nativos do T3 não enviam Basic Auth — use o
-  navegador do celular (ou remova o gate só se aceitar a proteção apenas por token de
-  pareamento, apagando `ADMIN_PASSWORD` **não** é suficiente porque o container não inicia;
-  nesse caso seria preciso alterar a imagem).
+  no repositório público. Use uma senha longa. A senha trafega só no POST do login dentro
+  do HTTPS do proxy; o cookie de sessão é `HttpOnly`, `SameSite=Lax` e `Secure` em HTTPS, e
+  um HMAC derivado da senha (trocar a senha invalida todas as sessões). O tráfego entre o
+  proxy e o container é interno; o T3 escuta apenas em loopback.
+- Apps nativos do T3 não passam pelo login por cookie — use o navegador do celular. Não
+  existe como desligar o gate sem alterar a imagem: sem `ADMIN_PASSWORD` o container não
+  inicia.
 - Os agentes rodam com privilégios do usuário `t3` dentro do container: não monte
   `docker.sock` nem credenciais desnecessárias; o isolamento é o container.
 - **Não redistribua** o Claude Code embutido na imagem; a instalação é feita em runtime.
@@ -174,9 +189,12 @@ etc.), projetos e ferramentas. Faça backup do conteúdo do volume `t3-data` (ou
 - `t3 serve` com `T3CODE_HOST=127.0.0.1`/`T3CODE_PORT=3774` via symlink (como no
   container): SPA e assets respondendo HTTP 200.
 - `authproxy` (compilado com Go 1.27.5 para amd64 e arm64) entre T3 real e cliente:
-  sem senha `401` com `WWW-Authenticate`, senha errada `401`, senha certa `200`, assets
-  `200`, `Host` preservado, handshake WebSocket `101` através do gate, e falha imediata
-  (`exit 1`) sem `ADMIN_PASSWORD`.
+  navegador em `/` recebe `302` para `/_gate/login`; API/WS sem sessão recebem `401` sem
+  `WWW-Authenticate`; login com senha errada `401`; login correto `303` com cookie
+  `HttpOnly`/`SameSite=Lax` (`Secure` com `X-Forwarded-Proto: https`); SPA e assets `200`
+  com cookie; Basic Auth via `curl` `200`; WebSocket `101` com cookie (e `401` sem);
+  `next=//evil.com` neutralizado; logout limpa o cookie; falha imediata (`exit 1`) sem
+  `ADMIN_PASSWORD`.
 - `t3 auth pairing create --base-url https://...`: link `/pair#token=...` gerado.
 - `t3 serve` com `T3CODE_HOME` no volume: cria `userdata/`, `worktrees/`, `caches/`.
 - O build da imagem em si não foi executado no ambiente de desenvolvimento (sem Docker);

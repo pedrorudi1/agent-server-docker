@@ -4,9 +4,10 @@
 #
 # There are NO custom proxy labels: Coolify escapes "$" in labels instead of
 # substituting ${VARS}, so a Traefik Basic Auth label breaks the router (503).
-# The password gate lives inside the container: authproxy on :3773 requires
-# HTTP Basic Auth with the password from ADMIN_PASSWORD and forwards
-# HTTP + WebSocket to T3 Code on 127.0.0.1:3774.
+# The password gate lives inside the container: authproxy on :3773 shows a
+# login form (/_gate/login), keeps a cookie signed from ADMIN_PASSWORD (Basic
+# Auth is also accepted for scripts) and forwards HTTP + WebSocket to T3 Code
+# on 127.0.0.1:3774.
 services:
   t3:
     build:
