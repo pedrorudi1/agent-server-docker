@@ -1,0 +1,11 @@
+# The Dockerfile only downloads the official T3 Code release, so the build
+# context does not need the monorepo (which is large). Keeps Coolify builds
+# fast.
+*
+!Dockerfile
+!docker-entrypoint.sh
+!bin/
+bin/*
+!bin/install-claude-code
+!bin/t3-pair-link
+!docker-compose.yml

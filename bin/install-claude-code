@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Installs Claude Code from Anthropic's official installer into $HOME
+# (/data/.local/bin/claude, /data/.claude). The entrypoint captures the output
+# in /data/claude-install.log.
+set -euo pipefail
+
+export HOME="${HOME:-/data}"
+installer="$(mktemp)"
+trap 'rm -f "$installer"' EXIT
+
+echo "[install-claude-code] $(date -u +%FT%TZ) downloading Anthropic installer"
+curl -fsSL --retry 3 https://claude.ai/install.sh -o "$installer"
+bash "$installer"
+echo "[install-claude-code] $(date -u +%FT%TZ) done: $(command -v claude || echo 'claude not on PATH')"

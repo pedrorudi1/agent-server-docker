@@ -1,3 +1,8 @@
+> [!NOTE]
+> **Repositório não oficial (fork) — empacotamento Docker para o Coolify.**
+> Este fork roda o release oficial do T3 Code sem modificações. Código e marca pertencem ao
+> T3 Tools, Inc. ([TRADEMARK.md](./TRADEMARK.md)). Instruções de deploy: [DOCKER.md](./DOCKER.md).
+
 <p align="center">
   <a href="https://t3.codes">
     <img src="./assets/prod/t3-black-web-icon-192x192.png" width="80" height="80" alt="T3 Code logo" />

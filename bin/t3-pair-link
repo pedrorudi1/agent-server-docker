@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Prints a one-time pairing URL for the running T3 Code server, pointing at
+# the public URL of this deployment.
+#
+# Usage (inside the container):
+#   t3-pair-link                              # uses $PUBLIC_URL
+#   t3-pair-link https://t3.example.com       # explicit base URL
+#   T3_PAIR_TTL=30m t3-pair-link              # custom TTL (default 15m)
+set -euo pipefail
+
+# If invoked as root (docker exec defaults to the image user, but some
+# terminals run as root), drop to the app user so the token is written with
+# the right ownership.
+if [ "$(id -u)" = "0" ]; then
+  exec gosu t3 env HOME="${HOME:-/data}" T3CODE_HOME="${T3CODE_HOME:-/data}" \
+    /usr/local/bin/t3-pair-link "$@"
+fi
+
+BASE_URL="${1:-${PUBLIC_URL:-}}"
+BASE_URL="${BASE_URL%/}"
+
+if [ -z "$BASE_URL" ]; then
+  echo "Uso: t3-pair-link https://t3.seu-dominio.com" >&2
+  echo "     (ou defina a variavel de ambiente PUBLIC_URL)" >&2
+  exit 1
+fi
+
+case "$BASE_URL" in
+  https://*) ;;
+  *) echo "aviso: use uma URL https:// (os clientes web/apps moveis so conectam em HTTPS)" >&2 ;;
+esac
+
+exec t3 auth pairing create \
+  --base-dir "${T3CODE_HOME:-/data}" \
+  --base-url "$BASE_URL" \
+  --ttl "${T3_PAIR_TTL:-15m}" \
+  --label "${T3_PAIR_LABEL:-web}"
