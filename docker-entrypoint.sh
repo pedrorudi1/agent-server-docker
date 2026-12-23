@@ -3,6 +3,14 @@
 # harness in the background on first start, then hand over to the CMD process.
 set -euo pipefail
 
+# Fail closed: the public port is served by authproxy, which refuses to start
+# without a password. Check here too so the container stops with a clear log
+# instead of restarting in a loop without protection.
+if [ -z "${ADMIN_PASSWORD:-}" ]; then
+  echo "[entrypoint] ADMIN_PASSWORD nao definido. Defina a variavel de ambiente ADMIN_PASSWORD no Coolify (senha de acesso ao T3 Code)." >&2
+  exit 1
+fi
+
 DATA_DIR="${T3CODE_HOME:-/data}"
 APP_UID="$(id -u t3)"
 APP_GID="$(id -g t3)"

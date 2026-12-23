@@ -3,12 +3,26 @@
 # Unofficial Docker packaging of the T3 Code headless server
 # (https://github.com/pingdotgg/t3code, MIT). This image does NOT modify the
 # official release: it downloads the upstream release archive for T3_VERSION,
-# verifies its SHA-256 checksum and runs `t3 serve` on port 3773.
+# verifies its SHA-256 checksum and runs `t3 serve` on loopback behind a tiny
+# password gate (authproxy), exposed on port 3773.
 #
 # The base image is Debian (glibc) on purpose: the upstream Linux builds are
 # dynamically linked against glibc and do not run on Alpine/musl.
 
 ARG T3_VERSION=0.1.17
+ARG GO_VERSION=1.27
+
+# Password gate: stdlib-only Go program compiled to a static binary. It reads
+# the password from ADMIN_PASSWORD and proxies HTTP + WebSocket to T3 Code on
+# 127.0.0.1:3774. Kept in-container so the gate does not depend on Coolify
+# proxy labels (Coolify escapes "$" in labels, which breaks ${VAR} there).
+FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-alpine AS authproxy
+WORKDIR /src
+COPY authproxy/ ./
+ARG TARGETOS
+ARG TARGETARCH
+RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-amd64} \
+    go build -trimpath -ldflags="-s -w" -o /out/authproxy .
 
 FROM debian:trixie-slim
 
@@ -24,11 +38,13 @@ LABEL org.opencontainers.image.title="agent-server-docker" \
       org.opencontainers.image.version="${T3_VERSION}" \
       org.opencontainers.image.licenses="MIT"
 
+# T3 Code only listens on loopback; the public port is the password gate.
 ENV DEBIAN_FRONTEND=noninteractive \
     HOME=/data \
     T3CODE_HOME=/data \
-    T3CODE_HOST=0.0.0.0 \
-    T3CODE_PORT=3773 \
+    T3CODE_HOST=127.0.0.1 \
+    T3CODE_PORT=3774 \
+    PUBLIC_PORT=3773 \
     T3CODE_NO_BROWSER=1 \
     SHELL=/bin/bash \
     PATH=/data/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
@@ -77,19 +93,23 @@ RUN groupadd --gid 1000 t3 \
     && mkdir -p /data/projects /data/.local/bin \
     && chown -R t3:t3 /data
 
+COPY --from=authproxy /out/authproxy /usr/local/bin/authproxy
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 COPY bin/install-claude-code /usr/local/bin/install-claude-code
 COPY bin/t3-pair-link /usr/local/bin/t3-pair-link
+COPY bin/start /usr/local/bin/start
 RUN chmod +x /usr/local/bin/docker-entrypoint.sh \
              /usr/local/bin/install-claude-code \
-             /usr/local/bin/t3-pair-link
+             /usr/local/bin/t3-pair-link \
+             /usr/local/bin/start
 
 # The entrypoint starts as root, fixes volume ownership if needed and drops to
-# user t3 (uid 1000) via gosu.
+# user t3 (uid 1000) via gosu. start runs `t3 serve` + `authproxy` together.
 WORKDIR /data
 VOLUME ["/data"]
 EXPOSE 3773
 
+# Healthcheck talks to T3 Code directly on its loopback port (no password).
 # Shell form so ${T3CODE_PORT} is expanded at runtime.
 # hadolint ignore=DL3025
 HEALTHCHECK --interval=30s --timeout=5s --start-period=25s --retries=3 \
@@ -97,4 +117,4 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=25s --retries=3 \
 
 # tini reaps the agent processes T3 Code spawns and forwards signals.
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/docker-entrypoint.sh"]
-CMD ["t3", "serve"]
+CMD ["/usr/local/bin/start"]

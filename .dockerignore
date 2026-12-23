@@ -1,11 +1,16 @@
-# The Dockerfile only downloads the official T3 Code release, so the build
-# context does not need the monorepo (which is large). Keeps Coolify builds
-# fast.
+# The Dockerfile only downloads the official T3 Code release and compiles the
+# small Go password gate, so the build context does not need the monorepo
+# (which is large). Keeps Coolify builds fast.
 *
 !Dockerfile
 !docker-entrypoint.sh
+!authproxy/
+authproxy/*
+!authproxy/main.go
+!authproxy/go.mod
 !bin/
 bin/*
 !bin/install-claude-code
 !bin/t3-pair-link
+!bin/start
 !docker-compose.yml

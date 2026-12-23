@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Runs the T3 Code server on loopback and the password gate in front of it.
+# If either process exits, the container stops and Docker/Coolify restarts it.
+set -euo pipefail
+
+t3 serve &
+T3_PID=$!
+
+authproxy &
+PROXY_PID=$!
+
+cleanup() {
+  kill -TERM "$T3_PID" "$PROXY_PID" 2>/dev/null || true
+  wait 2>/dev/null || true
+}
+trap cleanup TERM INT
+
+status=0
+wait -n "$T3_PID" "$PROXY_PID" || status=$?
+cleanup
+exit "$status"

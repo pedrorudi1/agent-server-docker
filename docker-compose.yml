@@ -1,6 +1,12 @@
 # Docker Compose for Coolify (Docker Compose build pack).
 # Coolify builds the image from ./Dockerfile and routes the domain configured
-# on the "t3" service (port 3773) through its proxy.
+# on the "t3" service (port 3773) through its proxy (Traefik or Caddy).
+#
+# There are NO custom proxy labels: Coolify escapes "$" in labels instead of
+# substituting ${VARS}, so a Traefik Basic Auth label breaks the router (503).
+# The password gate lives inside the container: authproxy on :3773 requires
+# HTTP Basic Auth with the password from ADMIN_PASSWORD and forwards
+# HTTP + WebSocket to T3 Code on 127.0.0.1:3774.
 services:
   t3:
     build:
@@ -11,8 +17,13 @@ services:
         T3_VERSION: "0.1.17"
     restart: unless-stopped
     environment:
-      T3CODE_HOST: "0.0.0.0"
-      T3CODE_PORT: "3773"
+      # Senha unica de acesso (obrigatoria). Defina esta variavel no Coolify
+      # (Environment Variables). Sem ela o container recusa iniciar.
+      ADMIN_PASSWORD: "${ADMIN_PASSWORD:-}"
+      # Porta publica (gate de senha) e porta interna do T3 Code (loopback).
+      PUBLIC_PORT: "3773"
+      T3CODE_HOST: "127.0.0.1"
+      T3CODE_PORT: "3774"
       T3CODE_NO_BROWSER: "1"
       # Public HTTPS URL of this deployment. Used by `t3-pair-link` to build
       # pairing links; set it in Coolify (e.g. https://t3.seu-dominio.com).
@@ -23,19 +34,6 @@ services:
       - t3-data:/data
     expose:
       - "3773"
-    # Password protection at the Coolify proxy (Traefik HTTP Basic Auth), in
-    # front of everything. Anyone opening the URL must authenticate before
-    # even reaching the T3 Code login page.
-    #
-    # BASIC_AUTH_USERS must be set in Coolify as "<user>:<bcrypt-hash>", e.g.
-    #   docker run --rm httpd:2.4-alpine htpasswd -nbB admin 'sua-senha-forte'
-    # Keep the '$' in the hash as-is: Coolify escapes them in the deployable
-    # file by default ("Escape special characters in labels?" = enabled).
-    # The middleware is attached to the generated router by
-    # coolify.traefik.middlewares below.
-    labels:
-      - "traefik.http.middlewares.agent-auth.basicauth.users=${BASIC_AUTH_USERS:?Defina BASIC_AUTH_USERS em Coolify (usuario:hash bcrypt)}"
-      - "coolify.traefik.middlewares=agent-auth"
 
 volumes:
   t3-data:
